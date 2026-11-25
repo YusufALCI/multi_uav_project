@@ -22,3 +22,10 @@ venv/
 *.bag
 *.mcap
 *.csv
+*.tlog
+*.tlog.raw
+*.parm
+*.gv
+*.pdf
+0/
+1/
