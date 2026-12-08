@@ -9,7 +9,10 @@
 
   <depend>rclpy</depend>
   <depend>mavros_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_srvs</depend>
   <depend>multi_uav_interfaces</depend>
+  <exec_depend>multi_uav_config</exec_depend>
 
   <test_depend>ament_copyright</test_depend>
   <test_depend>ament_flake8</test_depend>

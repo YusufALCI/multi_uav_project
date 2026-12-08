@@ -25,7 +25,10 @@ venv/
 *.tlog
 *.tlog.raw
 *.parm
-*.gv
-*.pdf
-0/
-1/
+frames_*.gv
+frames_*.pdf
+
+# ArduPilot SITL runtime directories & artifacts
+/[0-9]/
+/[0-9][0-9]/
+eeprom.bin
