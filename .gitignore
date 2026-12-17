@@ -21,12 +21,16 @@ venv/
 # Simulation logs & Rosbags
 *.bag
 *.mcap
-*.csv
+logs/*.csv
+telemetry/*.csv
 *.tlog
 *.tlog.raw
-*.parm
+mav.parm
 frames_*.gv
 frames_*.pdf
+
+# Generated simulation worlds
+/generated/
 
 # ArduPilot SITL runtime directories & artifacts
 /[0-9]/

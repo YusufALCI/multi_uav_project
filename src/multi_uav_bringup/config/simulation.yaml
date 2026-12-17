@@ -1,0 +1,41 @@
+simulation:
+  world_name: iris_runway
+
+uav:
+  count: 3
+
+  model:
+    template: iris_with_gimbal
+
+  start_position:
+    x: 0.0
+    y: 0.0
+    z: 0.195
+    spacing_y: 3.0
+    roll: 0.0
+    pitch: 0.0
+    yaw: 90.0
+
+  fdm:
+    address: 127.0.0.1
+
+    # Gazebo ArduPilotPlugin binds to this port (fdm_port_in).
+    # ArduPilot SITL sends servo data to this Gazebo port (SIM_OUT_PORT).
+    # Default: 9002; each SITL instance increases it by 10.
+    gazebo_port_base: 9002
+
+    # ArduPilot SITL receives Gazebo FDM data on this port (SIM_IN_PORT).
+    # Default: 9003; each SITL instance increases it by 10.
+    sitl_port_base: 9003
+
+    port_step: 10
+
+    # The Gazebo plugin automatically detects the SITL sender endpoint.
+    # Do not generate the deprecated SDF element <fdm_port_out>.
+
+  mavlink:
+    system_id_base: 1
+    port_base: 14550
+    port_step: 10
+
+obstacles: []
