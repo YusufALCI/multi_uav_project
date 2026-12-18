@@ -1,6 +1,8 @@
-from typing import Callable
+import math
+from typing import Optional
 
-from mavros_msgs.srv import CommandBool, CommandTOL, SetMode
+from geometry_msgs.msg import PoseStamped
+from mavros_msgs.srv import CommandBool, CommandTOL, SetMode, StreamRate
 from rclpy.node import Node
 
 from .control_backend import ControlBackend, CompletionCallback
@@ -34,6 +36,19 @@ class ArduPilotBackend(ControlBackend):
         self.mode_client = node.create_client(
             SetMode,
             'set_mode'
+        )
+
+        # TELEMETRY STREAM RATE
+        self.stream_rate_client = node.create_client(
+            StreamRate,
+            'set_stream_rate'
+        )
+
+        # LOCAL POSITION SETPOINT (Single Point of Actuation to MAVROS)
+        self.position_setpoint_publisher = node.create_publisher(
+            PoseStamped,
+            'setpoint_position/local',
+            10
         )
 
     def _send_request(
@@ -191,3 +206,63 @@ class ArduPilotBackend(ControlBackend):
             on_complete,
             'mode_sent'
         )
+
+    def send_position_setpoint(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw: Optional[float] = None,
+        frame_id: str = 'map'
+    ) -> bool:
+
+        try:
+            msg = PoseStamped()
+            msg.header.stamp = self.node.get_clock().now().to_msg()
+            msg.header.frame_id = frame_id or 'map'
+
+            msg.pose.position.x = float(x)
+            msg.pose.position.y = float(y)
+            msg.pose.position.z = float(z)
+
+            if yaw is not None:
+                half_yaw = float(yaw) * 0.5
+                msg.pose.orientation.x = 0.0
+                msg.pose.orientation.y = 0.0
+                msg.pose.orientation.z = math.sin(half_yaw)
+                msg.pose.orientation.w = math.cos(half_yaw)
+            else:
+                msg.pose.orientation.x = 0.0
+                msg.pose.orientation.y = 0.0
+                msg.pose.orientation.z = 0.0
+                msg.pose.orientation.w = 1.0
+
+            self.position_setpoint_publisher.publish(msg)
+            return True
+
+        except Exception as exc:
+            self.node.get_logger().error(
+                f'Failed to publish position setpoint: {exc}'
+            )
+            return False
+
+    def configure_stream_rate(self, rate_hz: int = 10) -> bool:
+        if not self.stream_rate_client.service_is_ready():
+            return False
+
+        request = StreamRate.Request()
+        request.stream_id = 0
+        request.message_rate = int(rate_hz)
+        request.on_off = True
+
+        try:
+            self.stream_rate_client.call_async(request)
+            self.node.get_logger().info(
+                f'Requested MAVROS telemetry stream rate: {rate_hz} Hz.'
+            )
+            return True
+        except Exception as exc:
+            self.node.get_logger().error(
+                f'Failed to request telemetry stream rate: {exc}'
+            )
+            return False

@@ -130,7 +130,7 @@ def generate_world(
         model.set("name", model_name)
 
         # Add a pose to the root model, not to the nested gimbal.
-        pose = ET.Element("pose")
+        pose = ET.Element("pose", {"degrees": "true"})
         pose.text = (
             f"{float(position['x']):g} "
             f"{float(position['y']) + index * float(position['spacing_y']):g} "
@@ -140,6 +140,12 @@ def generate_world(
             f"{float(position['yaw']):g}"
         )
         model.insert(0, pose)
+
+        # Isolate gimbal command topics per UAV model.
+        for topic_tag in ("cmd_topic", "topic"):
+            for elem in model.iter(topic_tag):
+                if elem.text and elem.text.strip().startswith("/gimbal/"):
+                    elem.text = f"/{model_name}{elem.text.strip()}"
 
         plugin = None
 

@@ -1,0 +1,22 @@
+# Coordinate frame constants
+uint8 FRAME_LOCAL_ENU=0
+uint8 FRAME_GLOBAL_WGS84=1
+
+# Goal
+uint8 frame_type
+geometry_msgs/Point target_position
+float64 target_latitude
+float64 target_longitude
+float32 target_altitude
+float32 acceptance_radius
+float32 timeout_sec
+---
+# Result
+bool success
+string message
+float32 final_distance
+---
+# Feedback
+geometry_msgs/Point current_position
+float32 distance_remaining
+float32 elapsed_time

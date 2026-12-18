@@ -112,15 +112,17 @@ def launch_setup(context, *args, **kwargs):
         }.items(),
     )
 
-    # Start Gazebo first; then start SITL and MAVROS.
+    # Start Gazebo first, then SITL (--no-mavproxy), then MAVROS + ROS nodes
+    # so each SITL TCP server (5760, 5770, ...) is listening before MAVROS connects.
     return [
         gazebo,
         TimerAction(
-            period=5.0,
-            actions=[
-                sitl,
-                mavros,
-            ],
+            period=4.0,
+            actions=[sitl],
+        ),
+        TimerAction(
+            period=10.0,
+            actions=[mavros],
         ),
     ]
 

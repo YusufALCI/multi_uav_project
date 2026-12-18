@@ -85,8 +85,9 @@ def build_command(config, config_path, ardupilot_root, uav_count):
         "-I", "0",
         "-n", str(uav_count),
         "--auto-sysid",
+        "--no-mavproxy",
+        "-w",
         f"--add-param-file={frame_params}",
-        "-P", "ARMING_CHECK=0",
         f"--sim-address={sim_address}",
     ]
 
@@ -218,14 +219,14 @@ def main():
         )
 
         print(f"Configured UAV count: {uav_count}", flush=True)
-        print("Expected MAVLink mapping:", flush=True)
+        print("Expected isolated SITL TCP MAVLink mapping:", flush=True)
 
         for index in range(uav_count):
             print(
                 f"  UAV{index + 1}: "
                 f"instance={index}, "
                 f"SYSID={index + 1}, "
-                f"UDP={14550 + index * 10}",
+                f"TCP=127.0.0.1:{5760 + index * 10}",
                 flush=True,
             )
 

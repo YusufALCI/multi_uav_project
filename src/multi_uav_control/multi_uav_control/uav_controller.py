@@ -1,6 +1,7 @@
 import time
 
 from enum import Enum, auto
+from typing import Optional
 
 from rclpy.node import Node
 
@@ -19,6 +20,7 @@ class UAVStatus(Enum):
     FLYING = auto()
     LANDING = auto()
     LANDED = auto()
+    RTL = auto()
     ERROR = auto()
 
 
@@ -46,6 +48,8 @@ class UAVController:
 
         # FSM
         self.status = UAVStatus.DISCONNECTED
+        self.emergency_active = False
+        self.last_error_message = ''
 
         # Active operation
         self.active_operation = None
@@ -57,6 +61,7 @@ class UAVController:
             'DISARM': 20.0,
             'TAKEOFF': 60.0,
             'LAND': 90.0,
+            'RTL': 120.0,
         }
 
         # Periodically check operation timeout.
@@ -93,6 +98,7 @@ class UAVController:
                 )
 
             self.status = UAVStatus.DISCONNECTED
+            self.emergency_active = False
             self._clear_active_operation()
             return
 
@@ -118,7 +124,7 @@ class UAVController:
             )
             return
 
-        # GUIDED mode confirmation
+        # GUIDED mode confirmation for TAKEOFF
         if (
             self.active_operation == 'TAKEOFF'
             and self.status == UAVStatus.SETTING_GUIDED
@@ -151,14 +157,38 @@ class UAVController:
             and self.status == UAVStatus.LANDING
             and self.altitude <= 0.3
         ):
+            self.emergency_active = False
             self._complete_operation(
                 UAVStatus.LANDED,
                 'Landing confirmed by altitude telemetry.'
             )
             return
 
-        # Update idle state from telemetry.
+        # RTL confirmation
+        if (
+            self.active_operation == 'RTL'
+            and self.status == UAVStatus.RTL
+            and self.altitude <= 0.3
+        ):
+            self.emergency_active = False
+            self._complete_operation(
+                UAVStatus.LANDED,
+                'RTL landing confirmed by altitude telemetry.'
+            )
+            return
+
+        # Update idle state from telemetry while preserving latched states.
         if self.active_operation is None:
+            if self.status == UAVStatus.ERROR:
+                return
+
+            if self.status == UAVStatus.LANDED:
+                if not self.armed:
+                    self.status = UAVStatus.STANDBY
+                elif self.altitude > 0.5:
+                    self.status = UAVStatus.FLYING
+                return
+
             self._update_idle_status()
 
     def _update_idle_status(self) -> None:
@@ -175,6 +205,129 @@ class UAVController:
         else:
             self.status = UAVStatus.ARMED
 
+    def _error_state_message(self) -> str:
+        if self.last_error_message:
+            return (
+                f'Controller is in ERROR state ({self.last_error_message}). '
+                'Call reset_error first.'
+            )
+        return 'Controller is in ERROR state. Call reset_error first.'
+
+    # --------------------------------------------------
+    # ERROR RECOVERY
+    # --------------------------------------------------
+
+    def reset_error(self) -> OperationResult:
+
+        if self.status != UAVStatus.ERROR:
+            return OperationResult(
+                True,
+                f'Controller is not in ERROR state (current: {self.status.name}).'
+            )
+
+        self.last_error_message = ''
+        self.emergency_active = False
+        self._clear_active_operation()
+        self._update_idle_status()
+
+        self.node.get_logger().info(
+            f'FSM ERROR cleared. Current status: {self.status.name}.'
+        )
+
+        return OperationResult(
+            True,
+            f'ERROR state cleared. Current status: {self.status.name}.'
+        )
+
+    # --------------------------------------------------
+    # NAVIGATION SETPOINT ARBITRATION
+    # --------------------------------------------------
+
+    def send_navigation_setpoint(
+        self,
+        x: float,
+        y: float,
+        z: float,
+        yaw: Optional[float] = None,
+        frame_id: str = 'map'
+    ) -> OperationResult:
+        """
+        Arbitrate and forward a navigation setpoint to the backend.
+
+        Priority:
+            1. Emergency RTL / Emergency LAND (blocks navigation)
+            2. Active lifecycle flight operations (ARM/TAKEOFF/LAND/RTL)
+            3. Navigation setpoints (only while FLYING in GUIDED mode)
+        """
+
+        if not self.connected:
+            return OperationResult(
+                False,
+                'Navigation setpoint blocked: FCU is not connected.'
+            )
+
+        if self.emergency_active:
+            return OperationResult(
+                False,
+                'Navigation setpoint blocked: emergency override is active.'
+            )
+
+        if self.status == UAVStatus.ERROR:
+            return OperationResult(
+                False,
+                'Navigation setpoint blocked: controller is in ERROR state.'
+            )
+
+        if self.active_operation is not None:
+            return OperationResult(
+                False,
+                f'Navigation setpoint blocked: {self.active_operation} is active.'
+            )
+
+        if self.status != UAVStatus.FLYING:
+            return OperationResult(
+                False,
+                'Navigation setpoint blocked: '
+                f'UAV status is {self.status.name}, expected FLYING.'
+            )
+
+        if self.flight_mode != 'GUIDED':
+            return OperationResult(
+                False,
+                'Navigation setpoint blocked: '
+                f'flight mode is {self.flight_mode}, expected GUIDED.'
+            )
+
+        sent = self.backend.send_position_setpoint(
+            x=x,
+            y=y,
+            z=z,
+            yaw=yaw,
+            frame_id=frame_id
+        )
+
+        if not sent:
+            return OperationResult(
+                False,
+                'Failed to forward position setpoint to backend.'
+            )
+
+        return OperationResult(
+            True,
+            'Position setpoint forwarded to backend.'
+        )
+
+    def _recover_from_error_for_retry(self) -> None:
+        if self.status == UAVStatus.ERROR:
+            self.node.get_logger().info(
+                f'Auto-clearing previous ERROR ({self.last_error_message}) '
+                'for new user command.'
+            )
+            self.last_error_message = ''
+            self.emergency_active = False
+            self._clear_active_operation()
+            self._update_idle_status()
+
     # --------------------------------------------------
     # ARM / DISARM
     # --------------------------------------------------
@@ -187,10 +340,12 @@ class UAVController:
                 'FCU is not connected.'
             )
 
-        if self.status == UAVStatus.ERROR:
+        self._recover_from_error_for_retry()
+
+        if self.emergency_active:
             return OperationResult(
                 False,
-                'Controller is in ERROR state.'
+                'Emergency override is active.'
             )
 
         if self.active_operation is not None:
@@ -214,18 +369,13 @@ class UAVController:
                     'Cannot arm while UAV is airborne.'
                 )
 
-            self.status = UAVStatus.ARMING
             self._begin_operation('ARM')
 
-            dispatched = self.backend.arm(
-                lambda result: self._on_backend_result(
-                    'ARM',
-                    result
+            if not self._send_arm():
+                return OperationResult(
+                    False,
+                    'Failed to dispatch ARM request.'
                 )
-            )
-
-            if not dispatched:
-                return self._dispatch_failed('ARM')
 
             return OperationResult(
                 True,
@@ -263,6 +413,28 @@ class UAVController:
             'DISARM request accepted for processing.'
         )
 
+    def _send_arm(self) -> bool:
+
+        if self.active_operation != 'ARM':
+            return False
+
+        self.status = UAVStatus.ARMING
+
+        dispatched = self.backend.arm(
+            lambda result: self._on_backend_result(
+                'ARM',
+                result
+            )
+        )
+
+        if not dispatched:
+            self._fail_operation(
+                'Failed to dispatch ARM request.'
+            )
+            return False
+
+        return True
+
     # --------------------------------------------------
     # TAKEOFF
     # --------------------------------------------------
@@ -275,10 +447,12 @@ class UAVController:
                 'FCU is not connected.'
             )
 
-        if self.status == UAVStatus.ERROR:
+        self._recover_from_error_for_retry()
+
+        if self.emergency_active:
             return OperationResult(
                 False,
-                'Controller is in ERROR state.'
+                'Emergency override is active.'
             )
 
         if self.active_operation is not None:
@@ -356,10 +530,10 @@ class UAVController:
         return True
 
     # --------------------------------------------------
-    # LAND
+    # LAND / EMERGENCY LAND
     # --------------------------------------------------
 
-    def request_land(self) -> OperationResult:
+    def request_land(self, emergency: bool = False) -> OperationResult:
 
         if not self.connected:
             return OperationResult(
@@ -367,30 +541,35 @@ class UAVController:
                 'FCU is not connected.'
             )
 
-        if self.status == UAVStatus.ERROR:
-            return OperationResult(
-                False,
-                'Controller is in ERROR state.'
-            )
+        if not emergency:
+            self._recover_from_error_for_retry()
 
-        if self.active_operation is not None:
-            return OperationResult(
-                False,
-                f'Another operation is active: '
-                f'{self.active_operation}'
-            )
+            if self.active_operation is not None:
+                return OperationResult(
+                    False,
+                    f'Another operation is active: '
+                    f'{self.active_operation}'
+                )
 
-        if not self.armed:
-            return OperationResult(
-                False,
-                'UAV is not armed.'
-            )
+            if not self.armed:
+                return OperationResult(
+                    False,
+                    'UAV is not armed.'
+                )
 
-        if self.altitude <= 0.5:
-            return OperationResult(
-                True,
-                'UAV is already on the ground.'
-            )
+            if self.altitude <= 0.5:
+                return OperationResult(
+                    True,
+                    'UAV is already on the ground.'
+                )
+        else:
+            if self.active_operation is not None:
+                self.node.get_logger().warning(
+                    f'Emergency LAND preempting active operation: '
+                    f'{self.active_operation}'
+                )
+                self._clear_active_operation()
+            self.emergency_active = True
 
         self.status = UAVStatus.LANDING
         self._begin_operation('LAND')
@@ -405,9 +584,59 @@ class UAVController:
         if not dispatched:
             return self._dispatch_failed('LAND')
 
+        label = 'Emergency LAND' if emergency else 'LAND'
         return OperationResult(
             True,
-            'LAND request accepted for processing.'
+            f'{label} request accepted for processing.'
+        )
+
+    # --------------------------------------------------
+    # RTL (RETURN TO LAUNCH)
+    # --------------------------------------------------
+
+    def request_rtl(self, emergency: bool = True) -> OperationResult:
+
+        if not self.connected:
+            return OperationResult(
+                False,
+                'FCU is not connected.'
+            )
+
+        if not emergency:
+            self._recover_from_error_for_retry()
+
+            if self.active_operation is not None:
+                return OperationResult(
+                    False,
+                    f'Another operation is active: '
+                    f'{self.active_operation}'
+                )
+        else:
+            if self.active_operation is not None:
+                self.node.get_logger().warning(
+                    f'Emergency RTL preempting active operation: '
+                    f'{self.active_operation}'
+                )
+                self._clear_active_operation()
+            self.emergency_active = True
+
+        self.status = UAVStatus.RTL
+        self._begin_operation('RTL')
+
+        dispatched = self.backend.set_mode(
+            'RTL',
+            lambda result: self._on_backend_result(
+                'RTL',
+                result
+            )
+        )
+
+        if not dispatched:
+            return self._dispatch_failed('RTL')
+
+        return OperationResult(
+            True,
+            'RTL request accepted for processing.'
         )
 
     # --------------------------------------------------
@@ -423,16 +652,24 @@ class UAVController:
         if self.active_operation is None:
             return
 
-        expected_operation = (
-            'TAKEOFF'
-            if operation == 'SET_GUIDED'
-            else operation
-        )
+        if operation == 'SET_GUIDED':
+            expected_operation = 'TAKEOFF'
+        elif operation == 'SET_GUIDED_ARM':
+            expected_operation = 'ARM'
+        else:
+            expected_operation = operation
 
         if self.active_operation != expected_operation:
             return
 
         if not result.success:
+            if operation == 'ARM' and self.armed:
+                self._complete_operation(
+                    UAVStatus.ARMED,
+                    'ARM confirmed by telemetry despite delayed/rejected ACK.'
+                )
+                return
+
             self._fail_operation(result.message)
             return
 
@@ -441,7 +678,7 @@ class UAVController:
         # A successful service response is not physical
         # state confirmation. Wait for telemetry.
 
-        if operation == 'SET_GUIDED':
+        if operation in ('SET_GUIDED', 'SET_GUIDED_ARM'):
             self.node.get_logger().info(
                 'Waiting for GUIDED mode telemetry.'
             )
@@ -454,6 +691,11 @@ class UAVController:
         elif operation == 'LAND':
             self.node.get_logger().info(
                 'Waiting for landing confirmation.'
+            )
+
+        elif operation == 'RTL':
+            self.node.get_logger().info(
+                'Waiting for RTL landing confirmation.'
             )
 
         elif operation == 'ARM':
@@ -517,6 +759,7 @@ class UAVController:
     def _fail_operation(self, message: str) -> None:
 
         self.status = UAVStatus.ERROR
+        self.last_error_message = message
         self._clear_active_operation()
 
         self.node.get_logger().error(

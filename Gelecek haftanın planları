@@ -1,0 +1,932 @@
+Gelecek Haftaların planlaması için gerekli olan mimariyi kararlaştırma dosyası. Karşılıklı konuşma raporu
+1. Swarm algoritmaları multi_uav_manager içinde olmayacak
+Bu konuda senin önerin doğru.
+
+multi_uav_manager ile sürü algoritmalarının sorumlulukları birbirinden ayrılmalı.
+
+Örneğin:
+- ABC algoritması: UAV'lerin görev dağılımını veya arama alanlarını optimize edebilir.
+- RL algoritması: UAV'lerin durumuna göre karar verebilir.
+- Consensus algoritması: UAV'ler arasında ortak karar mekanizması sağlayabilir.
+- MultiUAVManager: Sistemde hangi UAV'lerin bulunduğunu, hangilerinin aktif olduğunu ve hangi kontrol birimlerine erişilebildiğini yönetir.
+Yani manager algoritmayı çalıştırmak için gerekli altyapıyı sağlar ama algoritmanın kendisini barındırmaz.
+Önerdiğim swarm yapısı
+multi_uav_swarm
+Fleet Management
+- multi_uav_manager.py
+- UAV keşfi ve kayıt
+- UAV durumlarının takibi
+- Aktif UAV listesinin yönetimi
+Swarm Algorithms
+- abc_algorithm.py
+- rl_policy.py
+- consensus_algorithm.py
+- Gelecekte eklenecek diğer algoritmalar
+Swarm Strategy / Interface
+- swarm_strategy.py
+- Algoritmalar için ortak arayüz
+- Algoritma seçimi ve çalıştırma
+Burada önemli bir mimari karar daha var:
+
+Algoritmalar doğrudan MAVROS servislerini çağırmamalı. Bunun yerine ortak bir arayüz üzerinden görev veya hareket hedefi üretmeli.
+
+Örneğin:
+Swarm Algorithm
+      |
+      v
+Swarm Strategy Interface
+      |
+      v
+Mission Manager
+      |
+      v
+UAV Controllers
+Böylece yarın ABC algoritmasını kaldırıp RL tabanlı bir algoritma eklediğimizde kontrol ve navigasyon kodunu değiştirmemiz gerekmez.
+
+Bir başka önemli ayrıntı: ABC ve RL aynı problemi çözmek zorunda değil. Birisi görev dağıtımı yaparken diğeri uçuş sırasında karar verme yapabilir. Bu nedenle algoritmaları tek bir sınıfa zorlamak yerine, ileride görev dağıtımı, rota planlama ve davranış üretme gibi farklı algoritma arayüzleri tanımlayabiliriz.
+2. GPS ve XYZ navigasyonunu aynı altyapıda destekleyelim
+Burada da önerim iki farklı koordinat sistemini destekleyen tek bir navigasyon katmanı kurmak.
+
+Kullanım açısından:
+- Simülasyon ve ilk geliştirmeler: Yerel X, Y, Z.
+- Gerçek uçuş: GPS tabanlı enlem, boylam ve irtifa.
+- Navigasyon katmanı: Hangi koordinat sisteminden hedef geldiğini bilir ve uygun dönüşümü yapar.
+Yani görev yöneticisinin GPS veya XYZ ayrıntılarıyla ilgilenmesini istemiyoruz.
+Koordinat sistemleri
+Yerel koordinatlar
+İlk kullanım
+\((x,y,z)\)
+
+Gazebo ve yerel ENU koordinat sistemi. Örneğin (10, 5, 8).
+Global koordinatlar
+Gerçek uçuş hazırlığı
+\((latitude, longitude, altitude)\)
+
+GPS / WGS84 koordinatları. Örneğin 38.x, 35.x, 120 m.
+Koordinat dönüşümü
+
+Global koordinatları seçilen referans noktasına göre yerel koordinatlara dönüştürür. Tersi dönüşüm de desteklenir.
+Burada kritik teknik nokta: GPS irtifası ile yerel Z irtifası aynı referans olmak zorunda değildir. WGS84 elipsoidal yükseklik, AMSL ve home-relative irtifa ayrımını açıkça yönetmeliyiz. Dönüşümde kullanılan referans ve irtifa kaynağı konfigürasyonda belirtilmeli.
+GPS tarafında hangi düğümler olacak?
+MAVROS zaten GPS verilerini ROS 2'ye aktarabiliyor. Bu nedenle gereksiz yere ikinci bir GPS sürücüsü yazmayacağız.
+
+MAVROS üzerinden kullanabileceğimiz başlıca veriler:
+MAVROS topic	Kullanım
+global_position/global	GPS konumu (NavSatFix)
+global_position/local	Yerel konum (Odometry)
+global_position/rel_alt	Home'a göre göreli irtifa
+global_position/compass_hdg	Pusula yön bilgisi
+home_position/home	Home konumu
+Bunları normalize eden bir GPS / konum adaptörü hazırlayabiliriz.
+
+Benim önerdiğim navigasyon paketi:
+multi_uav_navigation/
+├── navigation_manager.py
+├── waypoint_executor.py
+├── coordinate_transformer.py
+├── local_navigation.py
+├── global_navigation.py
+└── gps_adapter.py
+Bunların hepsini ilk aşamada tam işlevli yazmayacağız.
+
+İlk aşamada:
+- waypoint_executor.py: Yerel XYZ hedeflerini gerçekleştirecek.
+- coordinate_transformer.py: Koordinat dönüşümü için temel arayüzü sağlayacak.
+- gps_adapter.py: MAVROS GPS verilerini okuyacak.
+- global_navigation.py: Global waypoint desteği için hazır bir iskelet olacak.
+GPS düğümlerini SITL'de de çalıştırabiliriz. ArduPilot SITL simüle edilmiş GPS verisi sağlayabildiği için gerçek donanım beklememiz gerekmiyor. Gerçek uçuşa geçildiğinde esas değişiklik GPS kaynağı ve uçuş konfigürasyonu olacaktır.
+
+Önemli: Gerçek uçuş altyapısını hazırlamak, gerçek uçuşa hazır olduğumuzu doğrulamak demek değildir. Gerçek donanım, GPS doğruluğu, home konumu, geofence, failsafe ve uçuş güvenliği ayrıca doğrulanmalı.
+3. Görev kavramını yeniden tanımlayalım
+Bence konuşmamızdaki en önemli mimari değişiklik bu.
+
+Bir görev, UAV'nin gerçekleştireceği üst düzey bir operasyondur.
+
+Örneğin:
+Görev	İçerdiği kabiliyetler
+Alan tarama	Navigasyon + rota planlama + görüntü işleme
+Hedef takibi	Görüntü işleme + hedef konum tahmini + navigasyon
+Arama kurtarma	Alan planlama + görüntü işleme + hedef tespiti
+Engelden kaçınma	Algılama + engel değerlendirme + hareket planlama
+Noktaya gitme	Navigasyon
+Burada engelden kaçınma, bazı görevlerde bir alt kabiliyet olarak kullanılabilir; bazı durumlarda ise bağımsız bir davranış olarak sürekli çalışabilir.
+
+Dolayısıyla görev sistemi yalnızca waypoint listesi tutan bir yapı olmamalı.
+Yeni görev mimarisi
+Mission Manager
+
+Görev oluşturma · Başlatma · İptal · Öncelik · Durum takibi
+Navigation Task
+
+Waypoint / rota
+Search Task
+
+Alan tarama / arama
+Tracking Task
+
+Hedef takibi
+Obstacle Avoidance
+
+Engel algılama / kaçınma
+Navigation & Motion Control
+
+Hareket hedeflerini kontrol komutlarına dönüştürme
+MAVROS / ArduPilot
+Bu yapıda Mission Manager, görevlerin ne olduğunu bilir ama görüntü işleme algoritmasının nasıl çalıştığını bilmez.
+
+Örneğin Search Task, görüntü işleme modülünden tespit sonucu alır. Hedef bulunduğunda Mission Manager'a veya görev davranışına sonucu iletir. Navigasyon katmanı ise ilgili konuma hareket eder.
+
+Böylece ileride YOLO eklemek istediğimizde waypoint yürütücüsünü değiştirmemiz gerekmez.
+Görevler için ortak arayüz
+Gelecekte görev türlerinin birbirinden bağımsız çalışabilmesi için ortak bir görev arayüzü oluşturmalıyız.
+
+Örneğin:
+class BaseMission:    def initialize(self, config):        pass    def start(self):        pass    def update(self):        pass    def cancel(self):        pass    def get_status(self):        pass
+Bu yalnızca mimari taslağıdır. Gerçek ROS 2 uygulamasında uzun süreli görevleri Action Server/Client yapısı üzerinden yürüteceğiz.
+
+Bir görevin yaşam döngüsü de şu şekilde olabilir:
+CREATED
+   |
+   v
+READY
+   |
+   v
+RUNNING
+   |
+   +------> COMPLETED
+   |
+   +------> FAILED
+   |
+   +------> CANCELLED
+Acil durumlar ise normal görev durumlarından ayrı, daha yüksek öncelikli bir kontrol mekanizmasıyla yönetilecek.
+4. Güncellenmiş paket mimarisi
+Üç kararımızı birleştirince benim önerdiğim hedef yapı şu:
+multi_uav_interfaces
+
+Action, service ve message tanımları
+- NavigateToWaypoint
+- ExecuteMission
+- MissionStatus
+- UAV durumları
+multi_uav_control
+
+UAV başına düşük seviye kontrol
+- UAVController
+- MAVROS backend
+- EmergencyHandler
+- Command arbitration
+multi_uav_navigation Yeni paket
+
+
+Konum, rota ve koordinat yönetimi
+- Local / Global Navigation
+- WaypointExecutor
+- GPS Adapter
+- CoordinateTransformer
+multi_uav_mission Yeni paket
+
+
+Görevlerin tanımlanması ve yürütülmesi
+- MissionManager
+- BaseMission
+- NavigationMission
+- Gelecekte SearchMission / TrackingMission
+multi_uav_swarm Mevcut paket
+
+
+Filo yönetimi ve sürü algoritmaları
+- MultiUAVManager
+- SwarmStrategy
+- ABC
+- RL
+- Consensus
+- Gelecekte görev dağıtım algoritmaları
+multi_uav_state
+
+UAV durumlarının ortak gösterimi
+- Bağlantı
+- Uçuş modu
+- Konum
+- Batarya
+- Görev durumu ile ilişkilendirilebilecek durum bilgileri
+Burada özellikle multi_uav_mission paketini ayrı tutmayı öneriyorum. Çünkü görev yönetimi yalnızca sürü sistemlerine özgü değil. Tek UAV ile de arama kurtarma veya hedef takip görevi yürütülebilir. Swarm katmanı ise birden fazla UAV'nin bu görevleri nasıl paylaşacağını belirler.
+5. Bağımlılıkları nasıl kuracağız?
+Önerdiğim bağımlılık yönü:
+multi_uav_interfaces
+        ↑
+        |
+multi_uav_state
+        ↑
+        |
+multi_uav_control
+        ↑
+        |
+multi_uav_navigation
+        ↑
+        |
+multi_uav_mission
+        ↑
+        |
+multi_uav_swarm
+Bu şema kavramsal bir başlangıçtır; gerçek paket bağımlılıklarını gereksiz yere tek yönlü bir zincire zorlamayacağız. Özellikle kontrol ve navigasyon arasında döngüsel bağımlılık oluşmamalı. Ortak mesajlar multi_uav_interfaces üzerinden paylaşılmalı.
+
+Bir diğer önemli kural: multi_uav_swarm, ABC veya RL kütüphanelerini temel kurulumda zorunlu bağımlılık yapmamalı. Bunlar ihtiyaç duyulduğunda etkinleştirilebilen isteğe bağlı algoritma bağımlılıkları olmalı.
+6. Kodlamaya geçmeden önce kesinleştirelim
+Benim önerdiğim nihai kararlar:
+Konu	Karar
+Sürü algoritmaları	multi_uav_swarm içinde, ayrı modüller
+multi_uav_manager	Filo yönetimi; algoritma içermez
+Görev yönetimi	Ayrı multi_uav_mission paketi
+Navigasyon	Ayrı multi_uav_navigation paketi
+İlk waypoint sistemi	Yerel XYZ / ENU
+GPS	MAVROS verisini okuyan adaptör ve global navigasyon altyapısı
+Görev türleri	Eklenti mantığıyla genişletilebilir
+İlk gerçek görev	Noktaya gitme / waypoint
+Gelecekteki görevler	Arama kurtarma, hedef takip, engelden kaçma
+Acil komutlar	Görevlerden bağımsız, yüksek öncelikli kontrol
+Ben bu mimariyi onaylıyorum. Ancak bir noktayı özellikle vurgulayayım: Şu anda bütün bu modüllerin kodunu yazmayacağız. Genişlemeye açık arayüzlerini ve bağımlılıklarını tasarlayacağız; ilk çalışan uygulama yalnızca XYZ waypoint görevi olacak. GPS verisini de mevcut SITL'den okuyup doğrulayabiliriz.
+Şimdi ilk teknik adım
+Önce mevcut paketlerimizin gerçek içeriğini görmemiz gerekiyor. Özellikle multi_uav_swarm, multi_uav_state, multi_uav_interfaces ve multi_uav_control içindeki mevcut sınıfları koruyarak ilerlemeliyiz.
+
+Aşağıdaki komutu çalıştırıp çıktısını gönder:
+cd ~/Desktop/MultiUAV
+
+echo "===== PACKAGE STRUCTURE ====="
+find src/multi_uav_interfaces \
+     src/multi_uav_control \
+     src/multi_uav_state \
+     src/multi_uav_swarm \
+     -maxdepth 4 -type f \
+     | sort
+
+echo "===== PACKAGE DEPENDENCIES ====="
+for file in \
+  src/multi_uav_interfaces/package.xml \
+  src/multi_uav_control/package.xml \
+  src/multi_uav_state/package.xml \
+  src/multi_uav_swarm/package.xml
+do
+    echo "--- $file ---"
+    cat "$file"
+done
+Bundan sonra mevcut mimaride neleri koruyacağımızı, hangi paketleri ekleyeceğimizi ve aralarındaki kesin bağımlılıkları belirleyelim. Henüz hiçbir dosyayı değiştirmiyoruz.
+
+Ben de söylediklerine ve oluşturduğun mimarini onaylıyorum. Ayrıca şu kısma sonun kadar katılıyorum : Şu anda bütün bu modüllerin kodunu yazmayacağız. Genişlemeye açık arayüzlerini ve bağımlılıklarını tasarlayacağız; ilk çalışan uygulama yalnızca XYZ waypoint görevi olacak. GPS verisini de mevcut SITL'den okuyup doğrulayabiliriz. Gerçekten de yapacağımız şey tam olarak bu. Sistemi genişletilebilir olarak tasarlayacağız ama kendi hedefimizi şuan basit tutacağız.
+
+İstediğin çıktı
+yusuf@yusuf-IdeaPad-Gaming-3-15ARH05:~/Desktop/MultiUAV$ cd ~/Desktop/MultiUAV
+
+echo "===== PACKAGE STRUCTURE ====="
+find src/multi_uav_interfaces \
+     src/multi_uav_control \
+     src/multi_uav_state \
+     src/multi_uav_swarm \
+     -maxdepth 4 -type f \
+     | sort
+
+echo "===== PACKAGE DEPENDENCIES ====="
+for file in \
+  src/multi_uav_interfaces/package.xml \
+  src/multi_uav_control/package.xml \
+  src/multi_uav_state/package.xml \
+  src/multi_uav_swarm/package.xml
+do
+    echo "--- $file ---"
+    cat "$file"
+done
+===== PACKAGE STRUCTURE =====
+src/multi_uav_control/multi_uav_control/autopilot/ardupilot_backend.py
+src/multi_uav_control/multi_uav_control/autopilot/control_backend.py
+src/multi_uav_control/multi_uav_control/autopilot/__init__.py
+src/multi_uav_control/multi_uav_control/autopilot/mavlink/__init__.py
+src/multi_uav_control/multi_uav_control/autopilot/mavlink/mavlink_transport.py
+src/multi_uav_control/multi_uav_control/autopilot/operation_result.py
+src/multi_uav_control/multi_uav_control/autopilot/__pycache__/ardupilot_backend.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/autopilot/__pycache__/control_backend.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/autopilot/__pycache__/__init__.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/autopilot/__pycache__/operation_result.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/__init__.py
+src/multi_uav_control/multi_uav_control/multi_uav_manager.py
+src/multi_uav_control/multi_uav_control/__pycache__/__init__.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/__pycache__/multi_uav_manager.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/__pycache__/uav_controller.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/__pycache__/uav_node.cpython-310.pyc
+src/multi_uav_control/multi_uav_control/uav_controller.py
+src/multi_uav_control/multi_uav_control/uav_node.py
+src/multi_uav_control/package.xml
+src/multi_uav_control/resource/multi_uav_control
+src/multi_uav_control/setup.cfg
+src/multi_uav_control/setup.py
+src/multi_uav_control/test/test_copyright.py
+src/multi_uav_control/test/test_flake8.py
+src/multi_uav_control/test/test_pep257.py
+src/multi_uav_interfaces/CMakeLists.txt
+src/multi_uav_interfaces/msg/UAVState.msg
+src/multi_uav_interfaces/package.xml
+src/multi_uav_state/multi_uav_state/__init__.py
+src/multi_uav_state/package.xml
+src/multi_uav_state/resource/multi_uav_state
+src/multi_uav_state/setup.cfg
+src/multi_uav_state/setup.py
+src/multi_uav_state/test/test_copyright.py
+src/multi_uav_state/test/test_flake8.py
+src/multi_uav_state/test/test_pep257.py
+src/multi_uav_swarm/multi_uav_swarm/__init__.py
+src/multi_uav_swarm/package.xml
+src/multi_uav_swarm/resource/multi_uav_swarm
+src/multi_uav_swarm/setup.cfg
+src/multi_uav_swarm/setup.py
+src/multi_uav_swarm/test/test_copyright.py
+src/multi_uav_swarm/test/test_flake8.py
+src/multi_uav_swarm/test/test_pep257.py
+===== PACKAGE DEPENDENCIES =====
+--- src/multi_uav_interfaces/package.xml ---
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>multi_uav_interfaces</name>
+  <version>0.0.0</version>
+  <description>Custom interfaces for MultiUAV project</description>
+  <maintainer email="1030521298@erciyes.edu.tr">yusuf</maintainer>
+  <license>Apache-2.0</license>
+
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <build_depend>rosidl_default_generators</build_depend>
+
+  <exec_depend>rosidl_default_runtime</exec_depend>
+
+  <member_of_group>rosidl_interface_packages</member_of_group>
+
+  <test_depend>ament_lint_auto</test_depend>
+  <test_depend>ament_lint_common</test_depend>
+
+  <export>
+    <build_type>ament_cmake</build_type>
+  </export>
+</package>
+--- src/multi_uav_control/package.xml ---
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>multi_uav_control</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="1030521298@erciyes.edu.tr">yusuf</maintainer>
+  <license>TODO: License declaration</license>
+
+  <depend>rclpy</depend>
+  <depend>mavros_msgs</depend>
+  <depend>geometry_msgs</depend>
+  <depend>std_srvs</depend>
+  <depend>multi_uav_interfaces</depend>
+  <exec_depend>multi_uav_config</exec_depend>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
+--- src/multi_uav_state/package.xml ---
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>multi_uav_state</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="1030521298@erciyes.edu.tr">yusuf</maintainer>
+  <license>TODO: License declaration</license>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
+--- src/multi_uav_swarm/package.xml ---
+<?xml version="1.0"?>
+<?xml-model href="http://download.ros.org/schema/package_format3.xsd" schematypens="http://www.w3.org/2001/XMLSchema"?>
+<package format="3">
+  <name>multi_uav_swarm</name>
+  <version>0.0.0</version>
+  <description>TODO: Package description</description>
+  <maintainer email="1030521298@erciyes.edu.tr">yusuf</maintainer>
+  <license>TODO: License declaration</license>
+
+  <test_depend>ament_copyright</test_depend>
+  <test_depend>ament_flake8</test_depend>
+  <test_depend>ament_pep257</test_depend>
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
+Güzel. Çıktı, mimarinin mevcut durumunu netleştirdi. Onayladığımız tasarımla mevcut kod arasında birkaç önemli fark var. Bunları şimdi düzeltme fırsatımız var; ancak çalışan kontrol altyapısını koruyarak ilerleyeceğiz.
+1. Mevcut durumdan çıkardığım sonuçlar
+Öncelikle önemli bir ayrıntı:
+
+multi_uav_manager.py şu anda multi_uav_swarm içinde değil, multi_uav_control paketinin içinde.
+
+Onayladığımız mimariye göre filo yönetimi multi_uav_swarm sorumluluğunda olmalı. Dolayısıyla bu dosyanın ileride taşınması veya sorumluluklarının ayrıştırılması gündeme gelecek. Ancak içeriğini incelemeden taşıma kararı vermeyeceğiz.
+Paket	Mevcut durum	Planlanan rol
+multi_uav_interfaces	UAVState.msg var	Ortak mesaj, servis ve Action tanımları
+multi_uav_control	Controller, node ve backend var	UAV başına kontrol
+multi_uav_state	Şimdilik boş	Ortak durum modelleri ve durum yönetimi
+multi_uav_swarm	Şimdilik boş	Filo yönetimi ve sürü algoritmaları
+Bir diğer önemli nokta: multi_uav_interfaces zaten ament_cmake tabanlı. Action tanımlarını burada oluşturmak mevcut yapıyla uyumlu.
+2. Bağımlılıkları şimdiden nasıl konumlandırıyorum?
+İlk taslak olarak:
+- multi_uav_interfaces: Diğer paketlerden bağımsız, ortak ROS arayüzleri.
+- multi_uav_state: Arayüzleri kullanarak UAV durumlarını takip eder.
+- multi_uav_control: MAVROS ve UAV kontrol işlemlerini yürütür.
+- multi_uav_navigation: Kontrol katmanını kullanarak yerel/global navigasyon sağlar.
+- multi_uav_mission: Görevleri ve görev yaşam döngüsünü yönetir.
+- multi_uav_swarm: Filo yönetimi ve algoritmalarla görev dağıtımı yapar.
+Burada özellikle döngüsel bağımlılık istemiyorum. Örneğin multi_uav_control hiçbir zaman multi_uav_mission paketine bağımlı olmamalı. Kontrol katmanı, kendisine gelen hareket veya uçuş komutunu uygulamalı; bu komutun hangi görevden geldiğini bilmek zorunda değil.
+3. Bir sonraki inceleme: Mevcut sınıfların sorumlulukları
+Şimdi kodlamaya başlamadan önce mevcut sınıfların ne yaptığını görmem gerekiyor. Özellikle multi_uav_manager.py dosyasının gerçekten filo yönetimi mi yaptığını, yoksa kontrol katmanına ait başka sorumluluklar mı üstlendiğini belirlemeliyiz.
+
+Aşağıdaki komutları çalıştırmanı istiyorum:
+cd ~/Desktop/MultiUAV
+
+echo "===== MULTI UAV MANAGER ====="
+sed -n '1,280p' \
+  src/multi_uav_control/multi_uav_control/multi_uav_manager.py
+
+echo "===== UAV CONTROLLER ====="
+sed -n '1,320p' \
+  src/multi_uav_control/multi_uav_control/uav_controller.py
+
+echo "===== UAV NODE ====="
+sed -n '1,360p' \
+  src/multi_uav_control/multi_uav_control/uav_node.py
+
+echo "===== CONTROL BACKEND ====="
+sed -n '1,300p' \
+  src/multi_uav_control/multi_uav_control/autopilot/control_backend.py
+
+echo "===== UAV STATE INTERFACE ====="
+cat src/multi_uav_interfaces/msg/UAVState.msg
+
+echo "===== INTERFACE CMAKE ====="
+cat src/multi_uav_interfaces/CMakeLists.txt
+
+echo "===== CONTROL SETUP ====="
+cat src/multi_uav_control/setup.py
+
+echo "===== SWARM SETUP ====="
+cat src/multi_uav_swarm/setup.py
+Bu çıktıyı inceledikten sonra üç şeyi kesinleştireceğiz:
+1. Mevcut kontrol kodundan hangi sınıflar aynen korunacak?
+2. multi_uav_manager hangi pakete ve hangi sorumlulukla yerleştirilecek?
+3. Yeni paketlerin kesin package.xml bağımlılıkları ve ROS arayüzleri ne olacak?
+Henüz dosya taşımıyoruz, silmiyoruz veya değiştirmiyoruz. Önce mevcut yapının fotoğrafını tamamlayalım; sonra hedef mimariyi mevcut çalışan kodun üzerine oturtalım.
+
+Pasted text(20261217-121604).txtDocument
+Worked for 11s
+Çıktıları inceledim. Güzel haber şu: Mevcut kontrol katmanımız, onayladığımız mimarinin önemli bir bölümünü zaten destekliyor. Özellikle UAVController ve ControlBackend ayrımı bizim için iyi bir başlangıç noktası.
+
+Ancak mimariyi doğru kurmak için birkaç sorumluluğu net biçimde ayırmamız gerekiyor.
+1. Mevcut kodun mimarideki yeri
+İncelediğim dosyalardan çıkardığım tablo:
+Mevcut bileşen	Mevcut sorumluluğu	Kararımız
+UAVController	ARM, DISARM, TAKEOFF, LAND ve durum makinesi	Korunacak
+UAVNode	MAVROS verilerini dinleme, ROS servisleri ve durum yayınlama	Korunacak, zamanla genişletilecek
+ControlBackend	Otopilot komutları için soyut arayüz	Korunacak ve gerektiğinde genişletilecek
+ArduPilotBackend	ArduPilot/MAVROS işlemlerini gerçekleştirme	Korunacak
+MultiUAVManager	UAV konfigürasyonlarını oluşturma ve kaydetme	Sorumluluğu ayrıştırılacak
+UAVController içerisinde uçuş durum makinesi ve aktif operasyon takibi zaten var. Bu yapıyı waypoint koduyla doldurmak istemiyorum. Pasted text(20261217-121604).txt
+
+
+Ayrıca ControlBackend şu anda ARM, DISARM, TAKEOFF, LAND ve uçuş modu değiştirme işlemlerini soyutluyor. Bu da farklı otopilot sistemlerini gelecekte destekleyebilmemiz açısından değerli. Pasted text(20261217-121604).txt
+
+
+UAVNode ise MAVROS'un state ve local_position/pose topic'lerini dinliyor. GPS verisini eklemek için elimizde uygun bir başlangıç noktası var. Pasted text(20261217-121604).txt
+
+2. MultiUAVManager konusunda önemli bir ayrım
+Şu anki multi_uav_manager.py, henüz gerçek anlamda dinamik filo yönetimi yapmıyor.
+
+Yaptığı iş:
+- uav_count parametresini alıyor.
+- UAVConfigFactory ile konfigürasyonları oluşturuyor.
+- UAV konfigürasyonlarını bir sözlükte tutuyor.
+- Konfigürasyonları sorgulamaya imkân veriyor. Pasted text(20261217-121604).txt
+Bu aslında bir konfigürasyon kayıt mekanizması.
+
+Ben bunu şöyle ele almayı öneriyorum:
+- Mevcut MultiUAVManager sorumluluğunu inceleyip filo yönetimine uygun hâle getireceğiz.
+- Bu sorumluluk multi_uav_swarm paketine taşınacak.
+- multi_uav_control içerisinde sürü yönetimi kodu bulunmayacak.
+- ABC, RL ve diğer algoritmalar ayrı modüller olarak multi_uav_swarm altında kalacak.
+Fakat hemen taşımayacağız. Önce launch dosyalarının mevcut manager'ı nasıl kullandığını kontrol etmeliyiz.
+3. GPS tarafında bir tasarım tercihi yapalım
+Burada önceki önerime küçük bir düzeltme getirmek istiyorum.
+
+GPS için mutlaka ayrı bir ROS 2 process/node oluşturmak zorunda değiliz. İlk aşamada her UAV'nin navigasyon düğümü, aynı UAV namespace'i altında MAVROS'un hem yerel hem global konum topic'lerini dinleyebilir.
+
+Önerdiğim yapı:
+/uav1/
+    mavros/
+        local_position/pose
+        global_position/global
+        global_position/rel_alt
+        global_position/compass_hdg
+
+    uav_node
+    navigation_node
+navigation_node içerisinde:
+- LocalNavigation: Yerel XYZ hedeflerini yönetir.
+- GPSAdapter: GPS verilerini okur.
+- CoordinateTransformer: Global ve yerel koordinatlar arasında dönüşüm yapar.
+- WaypointExecutor: Hedefe ulaşma sürecini yürütür.
+İlk sürümde yalnızca LocalNavigation ve WaypointExecutor aktif olacak. GPS verisini ise SITL'den okuyup doğrulayacağız.
+
+Böylece ileride gerçek uçuşa geçerken görev ve navigasyon arayüzlerini değiştirmek zorunda kalmayız.
+4. Görev ve navigasyon arasındaki sınır
+Bu ayrımı kesinleştirelim:
+- Mission Manager: UAV'ye hangi operasyonun yaptırılacağını yönetir.
+- Navigation: UAV'nin bir konuma veya rotaya ulaşmasını sağlar.
+- Control: İstenen hareketi uçuş kontrolcüsüne uygulatır.
+- Swarm: Birden fazla UAV'nin görevleri nasıl paylaşacağını belirler.
+Örneğin gelecekte bir arama kurtarma görevi:
+Search and Rescue Mission
+       |
+       +---- Search Area Planner
+       |
+       +---- Image Processing
+       |
+       +---- Target Detection
+       |
+       +---- Navigation
+                 |
+                 +---- Waypoint Executor
+İlk çalışan uygulamamızda yalnızca Navigation → Waypoint Executor bölümünü gerçekleştireceğiz.
+
+Bu nedenle NavigateToWaypoint.action navigasyon katmanının arayüzü olacak. ExecuteMission.action ise daha üst seviyede görev yönetimini temsil edecek. İkisini birbirine karıştırmayacağız.
+5. Şimdi paket yapısını kesinleştirmeye yaklaşıyoruz
+Şimdilik hedef yapıyı şu şekilde sabitleyelim:
+src/
+├── multi_uav_interfaces/
+│   ├── msg/
+│   ├── srv/
+│   └── action/
+│
+├── multi_uav_control/
+│   └── multi_uav_control/
+│       ├── autopilot/
+│       ├── uav_controller.py
+│       └── uav_node.py
+│
+├── multi_uav_navigation/
+│   └── multi_uav_navigation/
+│       ├── navigation_node.py
+│       ├── waypoint_executor.py
+│       ├── local_navigation.py
+│       ├── gps_adapter.py
+│       └── coordinate_transformer.py
+│
+├── multi_uav_mission/
+│   └── multi_uav_mission/
+│       ├── mission_manager.py
+│       ├── base_mission.py
+│       └── navigation_mission.py
+│
+├── multi_uav_swarm/
+│   └── multi_uav_swarm/
+│       ├── multi_uav_manager.py
+│       ├── strategies/
+│       └── algorithms/
+│
+└── multi_uav_state/
+Bu yapıda henüz search_mission.py, tracking_mission.py, abc_algorithm.py veya rl_algorithm.py oluşturmayacağız. Bunlar gelecekte eklenebilecek modüller.
+6. Son bir inceleme yapalım
+Şimdi taşıma ve bağımlılık kararlarını kesinleştirmek için üç eksik bilgiyi görmem gerekiyor:
+1. multi_uav_manager hangi launch dosyalarında kullanılıyor?
+2. ArduPilotBackend hangi MAVROS topic ve servislerini kullanıyor?
+3. multi_uav_state ve multi_uav_swarm paketlerinin kurulum yapılandırmaları nasıl?
+Aşağıdaki tek komut grubunu çalıştır:
+cd ~/Desktop/MultiUAV
+
+echo "===== MANAGER REFERENCES ====="
+grep -R -n \
+  --exclude-dir=build \
+  --exclude-dir=install \
+  --exclude-dir=log \
+  "multi_uav_manager\|MultiUAVManager" src
+
+echo "===== ARDUPILOT BACKEND ====="
+sed -n '1,360p' \
+  src/multi_uav_control/multi_uav_control/autopilot/ardupilot_backend.py
+
+echo "===== CONTROLLER REMAINING METHODS ====="
+sed -n '350,650p' \
+  src/multi_uav_control/multi_uav_control/uav_controller.py
+
+echo "===== STATE PACKAGE SETUP ====="
+cat src/multi_uav_state/setup.py
+
+echo "===== STATE PACKAGE INIT ====="
+cat src/multi_uav_state/multi_uav_state/__init__.py
+
+echo "===== SWARM PACKAGE SETUP ====="
+cat src/multi_uav_swarm/setup.py
+
+echo "===== GIT STATUS ====="
+git status --short
+Bundan sonra doğrudan kodlamaya geçebileceğiz. Önce yeni paketleri ve bağımlılıklarını kuracağız; ardından waypoint için gerekli ROS Action arayüzünü oluşturacağız.
+
+Önemli hedefimiz değişmedi: Genişletilebilir mimari, küçük ve doğrulanabilir ilk uygulama. Çalışan üç-UAV altyapısını koruyarak ilerleyeceğiz.
+
+Pasted text(20261217-122223).txtDocument
+Worked for 20s
+Çıktıyı inceledim. Mimariyi netleştirmek için önemli bir nokta ortaya çıktı: şu an multi_uav_manager ayrı bir filo yönetim paketi değil; multi_uav_control içinde çalışan, UAV konfigürasyonlarını oluşturan ve kaydeden bir ROS düğümü. Ayrıca multi_uav_state ve multi_uav_swarm paketleri henüz işlevsel kod içermiyor. Pasted text(20261217-122223).txt
+ Pasted text(20261217-122223).txt
+
+
+Bu nedenle mevcut çalışan yapıyı hemen taşımayacağız. Önce görev yönetimi, navigasyon ve filo yönetiminin sınırlarını belirleyip sonra küçük adımlarla kodlayacağız.
+1. Önerdiğim görev yönetimi ve waypoint mimarisi
+Bence sistemi dört temel sorumluluğa ayırmalıyız:
+GUI / Kullanıcı Arayüzü
+
+UAV sayısı, görev seçimi, waypoint ve acil durum komutları
+Multi-UAV Mission
+
+Görevi oluşturur, başlatır, takip eder, iptal eder ve tamamlanmasını yönetir.
+Multi-UAV Navigation
+
+Waypoint yürütme, yerel koordinatlar, GPS ve koordinat dönüşümü.
+Multi-UAV Swarm
+
+İleride görev dağıtımı, sürü algoritmaları ve koordinasyon.
+Multi-UAV Control
+
+Arm, takeoff, land, flight mode ve uçuş kontrol işlemleri.
+MAVROS → MAVLink → ArduPilot SITL → Gazebo
+Burada önemli bir ayrım var:
+- Görev (Mission): İHA'ya ne yapacağını söyler. Örneğin belirli bir bölgeyi tarama, hedef takibi veya waypoint navigasyonu.
+- Navigasyon (Navigation): İHA'nın belirlenen konuma nasıl ulaşacağını yönetir.
+- Kontrol (Control): Aracın arm, takeoff, land ve uçuş modu gibi düşük seviyeli komutlarını yürütür.
+- Sürü yönetimi (Swarm): Birden fazla İHA'nın görev paylaşımını ve koordinasyonunu sağlar.
+Böylece ileride ABC, RL veya başka bir sürü algoritması eklediğimizde waypoint kodlarını yeniden yazmamız gerekmez.
+2. İlk MVP: Waypoint görevi nasıl çalışacak?
+İlk aşamada bir görev, bir veya daha fazla waypoint içerebilir. Fakat ilk çalışan sürümde tek waypoint ile başlayacağız.
+
+Örnek:
+Örnek görev: uav1 için waypoint navigasyonu
+1. Görev oluşturulur
+   
+   Hedef: X=10, Y=5, Z=5 metre
+2. Mission Manager görevi başlatır
+   
+   Görevi ilgili UAV'ın navigasyon sunucusuna gönderir.
+3. Navigation hedefi yürütür
+   
+   MAVROS setpoint konum başlığına düzenli olarak hedef konumu yayınlar.
+4. Konum takibi yapılır
+   
+   Mevcut konum ile hedef arasındaki mesafe hesaplanır.
+5. Görev tamamlanır
+   
+   İHA kabul edilen mesafe toleransına girince görev başarılı olarak sonuçlanır.
+Önemli bir teknik tercih: Waypoint komutunu ROS 2 Action olarak tasarlayalım. Çünkü bir waypoint işlemi uzun sürer; başlatma, devam eden durum, geri bildirim ve iptal mekanizmalarına ihtiyacımız var.
+
+İlk arayüzümüzün taslağı:
+
+NavigateToWaypoint.action
+Bölüm	İçerik
+Goal	Hedef pozisyon, kabul yarıçapı, zaman aşımı
+Feedback	Güncel pozisyon, hedefe kalan mesafe
+Result	Başarı durumu, açıklama, son mesafe
+Böylece GUI de bu Action üzerinden navigasyon başlatabilir. Sonradan Mission Manager da aynı Action'ı kullanabilir.
+3. Acil durum komutları nasıl işleyecek?
+Burada özellikle dikkat etmemiz gereken bir durum var: İHA waypoint'e doğru ilerlerken RTL veya LAND komutu gelirse aktif navigasyonun devam etmesine izin veremeyiz.
+
+Önerdiğim öncelik:
+1. Emergency RTL / Emergency LAND
+2. Normal uçuş kontrol işlemleri
+3. Aktif navigasyon görevi
+Acil durum komutu geldiğinde:
+- Aktif waypoint Action iptal edilir.
+- Navigasyon setpoint yayını durdurulur.
+- Control katmanı RTL veya LAND modunu ister.
+- MAVROS telemetrisi üzerinden gerçekten ilgili uçuş moduna geçildiği doğrulanır.
+Mevcut ArduPilotBackend zaten set_mode() üzerinden uçuş modu isteği gönderebiliyor. Ancak waypoint setpoint yayınlama mekanizması bu backend'de bulunmuyor. Bunu kontrol backend'ine sıkıştırmak yerine navigasyon katmanında tutmak daha doğru. Pasted text(20261217-122223).txt
+ Pasted text(20261217-122223).txt
+
+4. Paketlerin görev dağılımı
+Paket	Sorumluluk
+multi_uav_config	UAV sayısı, SYSID, port ve konfigürasyon
+multi_uav_interfaces	ROS mesajları, servisler ve Action tanımları
+multi_uav_control	UAV kontrolü ve ArduPilot backend
+multi_uav_navigation	Waypoint, GPS ve koordinat dönüşümü
+multi_uav_mission	Görev oluşturma, yürütme ve yaşam döngüsü
+multi_uav_swarm	Filo koordinasyonu ve sürü algoritmaları
+multi_uav_bringup	Simülasyon ve sistem başlatma
+multi_uav_state	Şimdilik kullanılmadan bekleyebilir
+multi_uav_state paketini şu an zorla kullanmamızı önermiyorum. Ortak durum modeline veya merkezi durum toplama mekanizmasına gerçekten ihtiyaç duyduğumuzda işlev kazandırabiliriz.
+
+Mevcut multi_uav_manager.py dosyasını da hemen taşımayalım. Şu an multi_uav_control altında kayıtlı ve setup.py üzerinden çalıştırılabilir durumda; kaynak kod aramasında başka bir açık referans görünmüyor. Önce gerçek başlatma akışındaki rolünü netleştirelim. Pasted text(20261217-122223).txt
+
+5. GPS ve koordinat sistemi
+İlk waypoint uygulamasını yerel XYZ koordinatlarıyla yapacağız:
+- X: Doğu
+- Y: Kuzey
+- Z: Yerel referansa göre yükseklik
+Ancak navigasyon altyapısını sadece XYZ'ye mahkûm etmeyeceğiz.
+
+Şimdiden şu iki konumu birbirinden ayıracağız:
+- Local navigation: Gazebo/SITL için yerel koordinat sistemi.
+- Global navigation: Gerçek uçuşta WGS84 enlem, boylam ve tanımlı yükseklik referansı.
+GPS verisini MAVROS üzerinden alabilecek bir GPSAdapter sınıfı ve ileride koordinat dönüşümü yapacak bir CoordinateTransformer hazırlayabiliriz. Bunları şimdilik ayrı ROS düğümleri yapmak zorunda değiliz; navigasyon düğümünün içindeki modüller olarak tutabiliriz.
+
+Özellikle GPS yüksekliği ile yerel Z yüksekliğinin aynı referansa sahip olduğunu varsaymayacağız.
+6. Önerdiğim geliştirme sırası
+1. Navigasyon altyapısı
+   
+   multi_uav_navigation paketi ve her UAV namespace'i altında bir navigasyon düğümü.
+2. Waypoint Action
+   
+   NavigateToWaypoint.action arayüzünü tanımlamak.
+3. Tek UAV waypoint testi
+   
+   uav1'i XYZ hedef konumuna götürmek ve mesafe toleransıyla tamamlanmayı doğrulamak.
+4. Çoklu UAV waypoint testi
+   
+   uav1, uav2 ve uav3 için birbirinden bağımsız hedefler göndermek.
+5. Mission Manager
+   
+   Birden fazla waypoint'i tek bir görev altında yönetmek.
+6. Acil durum öncelik mekanizması
+   
+   Aktif navigasyonu iptal ederek RTL/LAND komutlarını yürütmek.
+7. GPS ve koordinat dönüşümü
+   
+   Global konum verisini okuyup doğrulamak; daha sonra global waypoint desteği eklemek.
+8. GUI entegrasyonu ve sürü algoritmaları
+   
+   Görev başlatma, UAV seçimi, waypoint girişi ve gelecekteki sürü görevleri.
+Şimdi kodlamaya geçmeden önce netleştirmemiz gereken tek tasarım kararı
+Benim önerim, her UAV'ın kendi navigation_node düğümüne sahip olması. Örneğin:
+/uav1/navigation
+/uav2/navigation
+/uav3/navigation
+Her düğüm yalnızca kendi UAV'ının konumunu ve setpoint'lerini yönetir. Mission Manager ise görevleri ilgili UAV'a gönderir. Bu yapı dinamik UAV sayısıyla doğal biçimde ölçeklenir.
+
+Bunu onaylarsan ilk olarak mevcut launch yapısını ve MAVROS topic'lerini kontrol edip multi_uav_navigation paketini oluşturmaya başlayalım.
+
+1-Benden onaylamamı istediğin navigasyon paketini onaylıyorum. 
+2- Sadece aklıma takılan noktada şu var. Biz GUI ile MultiUAVMission ı da birbirinden ayıralım istiyorum. Araya bir simülasyon paketi koyalım. Bu paket simülasyonun genelini yönetsin. Şuanki durumda mesela uav config tarafına kaç tane uav oluşturulacağı bilgisini mission un göndermesi gerekir, yanılıyor muyum? Halbuki launch dosyalarımızı bir simulasyon paketi ayağa kaldırsın. mission a görevimiz şu diye o söylesin. 
+3-Bir deiğer nokta da swarm algoritmaları mission bilgisini mission dan alırsa RL eğitimi yaparken bana sorun çıkarmaz değil mi?Sonrasında yine kaış benzer şekilde olabilir. 
+4-Bir de bu uav ler birbiri ile nasıl konuşacak? Ona da bir uav ler arası haberleşme paketi yazmamız gerekebilir. Ya da bu haberleşmeyi swarm paketinin içerisinde bir sınıff olarak yazmamız gerekebilir? Bunu literatürde nasıl yapmışlar ? Ona göre ilerleyelim.  Ancak waypoint takibi yapmak asıl işimiz. Bunu unutmayalım. Sen bu mimariye ne diyorsun?
+Worked for 22s
+Bence bu mimariyi bu yönde genişletmemiz doğru. Hatta önemli bir mimari ayrımı yakaladın: simülasyonu başlatmak ile simülasyon üzerinde görev yürütmek birbirinden bağımsız iki sorumluluk olmalı. GUI de bu ikisinin üzerinde duran kullanıcı arayüzü olmalı.
+
+Önce temel kararları netleştireyim:
+1. UAV sayısını Mission değil, Simulation yönetimi belirlemeli. Mission, zaten çalışır durumda olan filodaki hangi UAV'ların göreve katılacağını seçmeli.
+2. Swarm algoritmaları Mission koduna bağımlı olmamalı. Görev bilgisini ortak bir arayüzden almalı; böylece aynı algoritmayı hem gerçek görevlerde hem RL eğitiminde kullanabiliriz.
+3. UAV'lar arası haberleşmeyi ayrı bir sorumluluk olarak tasarlamalıyız. Fakat ilk waypoint MVP'si için karmaşık bir haberleşme altyapısı geliştirmemeliyiz.
+4. Waypoint takibi ana geliştirme hedefimiz olarak kalmalı. Diğer paketleri bu hedefi destekleyecek kadar tasarlayıp gereksiz altyapı geliştirmeyeceğiz.
+1. Simulation paketi: kesinlikle Mission'dan ayrı olmalı
+Senin tarif ettiğin sorumluluk ayrımına katılıyorum. Şöyle düşün:
+- GUI: “3 UAV ile simülasyonu başlat.”
+- Simulation: Gazebo'yu, SITL örneklerini, MAVROS bağlantılarını ve gerekli ROS düğümlerini başlatır.
+- Config: 3 UAV için SYSID, namespace, port ve başlangıç konumlarını üretir.
+- Mission: “uav1 ve uav3 şu waypoint'lere gitsin” görevini gönderir.
+Yani UAV sayısını Mission'ın göndermesi gerekmiyor. Simulation katmanı konfigürasyon fabrikasını çağırmalı. Mission ise aktif simülasyondan UAV listesini ve durumlarını öğrenmeli.
+
+Bunun için yeni paket önerim:
+
+multi_uav_simulation
+
+Sorumlulukları:
+- Simülasyonu başlatma ve durdurma.
+- UAV sayısını ve simülasyon konfigürasyonunu alma.
+- UAVConfigFactory ile UAV konfigürasyonlarını üretme.
+- Gazebo, SITL, MAVROS ve ROS düğümlerinin yaşam döngüsünü yönetme.
+- Simülasyonun hazır olduğunu ve hangi UAV'ların kullanılabilir olduğunu bildirme.
+multi_uav_bringup ise launch dosyaları ve başlatma tanımlarını tutmaya devam edebilir. Yani simulation paketi yönetici/orchestrator, bringup paketi ise çalıştırma tarifleri olabilir. Mevcut launch dosyalarını hemen taşımaya gerek yok.
+Yeni üst seviye akış
+GUI
+Simulation Manager
+
+UAV sayısı, simülasyon başlatma/durdurma
+Mission Manager
+
+Görev tanımlama ve yürütme
+Aktif UAV filosu ve ortak ROS arayüzleri
+
+Simulation UAV'ları hazır eder; Mission görevlendirir.
+Navigation
+
+Waypoint yürütme
+Swarm
+
+Görev dağıtımı ve koordinasyon
+Control → MAVROS → ArduPilot
+Burada GUI'nin Mission ve Simulation ile doğrudan konuşması önemli. GUI, Mission'ın iç işleyişini veya Simulation'ın launch komutlarını bilmemeli; ROS servisleri ve Action arayüzlerini kullanmalı.
+2. Swarm algoritmaları ve RL eğitimi
+Bu konuda endişen yerinde. Eğer RL algoritmasını doğrudan MultiUAVMission sınıfına bağlarsak, eğitim ortamını ve gerçek görev sistemini birbirine bağımlı hâle getiririz. Bunu yapmayacağız.
+
+Ben şu ayrımı öneriyorum:
+- Mission: Görev hedefini ve kısıtlarını tanımlar.
+- Swarm: Bu hedefe ulaşmak için hangi UAV'ın ne yapacağına karar verir.
+- Navigation: Algoritmanın ürettiği hedefleri fiziksel hareket komutlarına dönüştürür.
+Örneğin Mission şunu tanımlar:
+Belirlenen alanı üç UAV ile tara.
+
+Swarm algoritması:
+- Alanı üç bölgeye ayırabilir.
+- UAV'lara bölgeleri atayabilir.
+- RL politikasıyla dinamik görev dağıtımı yapabilir.
+- ABC ile farklı görev atamalarını optimize edebilir.
+Navigation ise her UAV'ın kendisine verilen waypoint'leri takip etmesini sağlar.
+
+RL açısından kilit tasarım kararı: Swarm algoritması Mission Manager'ın Python sınıflarını import etmemeli. Bunun yerine ortak, sürümlenebilir görev/algılama/çıktı arayüzlerini kullanmalı.
+
+Literatürde bununla uyumlu bir yaklaşım, Centralized Training and Decentralized Execution (CTDE). Eğitim sırasında merkezi bilgi kullanılabilir; çalışma aşamasında her ajan kendi politikasını çalıştırabilir. Bu yaklaşım çok ajanlı derin pekiştirmeli öğrenme literatüründe ayrıntılı incelenmiştir. Springer Nature Link+2
+
+
+Dolayısıyla Mission ile Swarm arasında gevşek bağlı bir arayüz kurarsak:
+- Aynı görev tanımı simülasyonda kullanılabilir.
+- Aynı görev tanımı RL eğitim ortamına aktarılabilir.
+- Eğitimden çıkan politika gerçek zamanlı ROS sistemine entegre edilebilir.
+- RL eğitimi için Mission Manager'ın çalışması zorunlu olmaz.
+3. UAV'lar birbirleriyle nasıl haberleşecek?
+Bence burada ayrı bir paket oluşturalım: multi_uav_communication.
+
+Neden? Çünkü iki farklı şey var:
+1. Sürü algoritması: Hangi bilgiyi paylaşmamız gerektiğine karar verir.
+2. Haberleşme altyapısı: Bu bilgiyi hangi araçla, hangi gecikme ve güvenilirlik koşullarında ileteceğimizi belirler.
+Bunları aynı sınıfa koyarsak algoritma ile haberleşme teknolojisi birbirine bağlanır. Örneğin bugün ROS 2 DDS, ileride UDP, Wi-Fi, LoRa veya başka bir haberleşme altyapısı kullanmak istediğimizde sürü algoritmasını değiştirmek zorunda kalırız.
+Önerdiğim katman
+Swarm Algorithms
+
+Görev paylaşımı, koordinasyon, komşu UAV bilgisi
+Communication Interface
+
+UAV mesajlarını gönderme ve alma için ortak API
+ROS 2 DDS
+İlk aşama
+Aynı ROS ağı içindeki UAV düğümleri arasında mesajlaşma
+Network Model
+İleride
+Gecikme, paket kaybı, bant genişliği ve bağlantı kesintisi
+İlk aşamada yeni bir kablosuz ağ protokolü yazmamıza gerek yok. Her UAV'ın kendi namespace'i var. ROS 2 üzerinden örneğin:
+- /uav1/swarm/position
+- /uav2/swarm/position
+- /uav3/swarm/position
+gibi topic'ler üzerinden UAV durumları paylaşılabilir. İleride bu mesajları doğrudan tüm UAV'lara yayınlamak yerine yalnızca komşu UAV'lara gönderecek bir iletişim modeli de geliştirebiliriz.
+
+Ancak önemli bir ayrıntı: ROS 2 DDS ile mesajlaşabilmek, gerçek bir kablosuz UAV ağı simüle ettiğimiz anlamına gelmez. Aynı bilgisayardaki DDS mesajları gerçek Wi-Fi/LoRa gecikmesini ve paket kaybını kendiliğinden temsil etmez. Bu nedenle ileride iletişim paketine ağ gecikmesi, paket kaybı, bağlantı menzili ve bant genişliği gibi özellikler ekleyebiliriz.
+
+Literatürde merkezi, dağıtık ve hibrit iletişim mimarileri kullanılıyor. Merkezi mimari küçük ve basit görevlerde daha kolay yönetilebilirken, dağıtık mimari UAV'ların birbirleriyle doğrudan bilgi alışverişini ve merkezden bağımsız çalışmasını destekliyor. Hibrit yaklaşım da her iki yapının avantajlarını birleştirebiliyor. MDPI+2
+
+
+Özellikle 2024 tarihli ROS-LoRa tabanlı çalışma, ROS tabanlı koordinasyon ile UAV'lar arası haberleşme altyapısının birlikte tasarlanmasına somut bir örnek. ScienceDirect
+
+
+Benim önerim: İlk sürümde ROS 2 DDS kullanalım, fakat haberleşme arayüzünü bağımsız tutalım. Böylece ileride gerçek kablosuz haberleşme veya ağ simülasyonu eklemek mümkün olur.
+4. Sonuç: önerdiğim nihai paket mimarisi
+Bütün kararları bir araya getirince şu yapıyı öneriyorum:
+Paket	Temel sorumluluk
+multi_uav_gui	Kullanıcı arayüzü
+multi_uav_simulation	Simülasyon yaşam döngüsü ve UAV sayısı
+multi_uav_bringup	Launch dosyaları ve başlatma tarifleri
+multi_uav_config	UAV konfigürasyon fabrikası
+multi_uav_interfaces	Ortak ROS mesajları, servisleri ve Action'lar
+multi_uav_control	Arm, takeoff, land, RTL ve uçuş kontrolü
+multi_uav_navigation	Yerel/global navigasyon, waypoint ve GPS
+multi_uav_mission	Görev yaşam döngüsü ve görev yönetimi
+multi_uav_swarm	ABC, RL, görev dağıtımı ve sürü koordinasyonu
+multi_uav_communication	UAV'lar arası mesajlaşma ve ağ modeli
+multi_uav_state	İleride ortak durum yönetimi gerekirse
+Bağımlılıkları da şu şekilde tutalım:
+- simulation → config, bringup, interfaces
+- mission → interfaces
+- navigation → interfaces, control ile ROS arayüzleri üzerinden koordinasyon
+- swarm → interfaces, communication
+- communication → interfaces
+- GUI → interfaces
+Böylece Mission, Control veya Simulation'ın Python sınıflarına doğrudan bağımlı olmaz. Paketler birbirleriyle ortak ROS arayüzleri üzerinden konuşur.
+5. Öncelik sıramız değişmiyor
+Bu mimarinin bütün paketlerini aynı anda geliştirmeyeceğiz. Zamanımızı dağıtmamak için:
+
+Ana hedef
+ Çoklu UAV waypoint navigasyonu
+1. Onayladığın multi_uav_navigation paketini oluşturacağız.
+2. NavigateToWaypoint.action arayüzünü tanımlayacağız.
+3. Her UAV için kendi navigation düğümünü çalıştıracağız.
+4. Önce tek UAV, sonra üç UAV ile waypoint takibini doğrulayacağız.
+5. Ardından Mission Manager'ı ekleyeceğiz.
+6. Simulation Manager'ı mevcut çalışan simülasyon altyapısını bozmadan ayrı sorumluluk hâline getireceğiz.
+7. Communication ve Swarm katmanlarını sonraki aşamalarda ekleyeceğiz.
+Benim mimari hakkındaki kararım: Simulation, Mission, Swarm ve Communication birbirinden ayrılmalı. Ancak bunları ilk günden tamamlamaya çalışmak yerine, ortak arayüzlerini düşünerek waypoint MVP'sini geliştirmeliyiz. Böylece hem akademik açıdan savunulabilir hem de genişletilebilir bir sistem elde ederiz.
+
+Bir sonraki adımda mevcut MAVROS topic ve servislerini kontrol ederek multi_uav_navigation paketinin ilk sürümünü tasarlayalım. Özellikle setpoint_position/local ve yerel konum topic'lerini doğrulamadan kod yazmaya başlamayalım.
