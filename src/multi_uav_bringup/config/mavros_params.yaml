@@ -1,0 +1,16 @@
+# MAVROS2 plugin-scoped parameters for stable multi-UAV ArduPilot SITL
+
+/**/sys:
+  ros__parameters:
+    conn_timeout: 30.0
+    heartbeat_rate: 1.0
+    disable_diag: true
+
+/**/time:
+  ros__parameters:
+    timesync_rate: 1.0
+    system_time_rate: 1.0
+
+/**/setpoint_position:
+  ros__parameters:
+    mav_frame: LOCAL_NED

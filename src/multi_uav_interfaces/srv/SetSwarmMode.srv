@@ -1,0 +1,12 @@
+# Request
+bool enable
+string algorithm
+string leader_namespace
+string[] follower_namespaces
+string formation
+float32 spacing
+---
+# Response
+bool success
+string message
+bool active

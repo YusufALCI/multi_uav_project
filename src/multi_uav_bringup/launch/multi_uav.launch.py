@@ -1,3 +1,6 @@
+from pathlib import Path
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
@@ -15,6 +18,12 @@ def launch_setup(context, *args, **kwargs):
 
     if fcu_transport not in ('tcp', 'udp'):
         raise ValueError("fcu_transport must be 'tcp' or 'udp'")
+
+    mavros_params_file = str(
+        Path(get_package_share_directory('multi_uav_bringup'))
+        / 'config'
+        / 'mavros_params.yaml'
+    )
 
     actions = []
 
@@ -39,18 +48,21 @@ def launch_setup(context, *args, **kwargs):
             output='screen',
             respawn=True,
             respawn_delay=2.0,
-            parameters=[{
-                'fcu_url': fcu_url,
-                'gcs_url': '',
-                'target_system_id': sys_id,
-                'target_component_id': 1,
-                'fcu_protocol': 'v2.0',
-                # Koordinat çakışmalarını önlemek için:
-                'frame_id': f'{namespace}/base_link',
-                'base_frame_id': f'{namespace}/base_link',
-                'odom_frame_id': f'{namespace}/odom',
-                'map_frame_id': f'{namespace}/map',
-            }]
+            parameters=[
+                mavros_params_file,
+                {
+                    'fcu_url': fcu_url,
+                    'gcs_url': '',
+                    'target_system_id': sys_id,
+                    'target_component_id': 1,
+                    'fcu_protocol': 'v2.0',
+                    # Koordinat çakışmalarını önlemek için:
+                    'frame_id': f'{namespace}/base_link',
+                    'base_frame_id': f'{namespace}/base_link',
+                    'odom_frame_id': f'{namespace}/odom',
+                    'map_frame_id': f'{namespace}/map',
+                },
+            ]
         ))
 
         # 2. Otonom Kontrol Düğümü
@@ -59,7 +71,10 @@ def launch_setup(context, *args, **kwargs):
             executable='uav_node',
             namespace=namespace,
             name='uav_node',
-            output='screen'
+            output='screen',
+            parameters=[{
+                'telemetry_stream_rate_hz': 5,
+            }]
         ))
 
         # 3. Navigasyon ve Waypoint Action Düğümü
@@ -77,6 +92,17 @@ def launch_setup(context, *args, **kwargs):
         executable='mission_manager',
         name='mission_manager',
         output='screen'
+    ))
+
+    # 5. Merkezi Sürü Koordinasyon Düğümü (SwarmNode)
+    actions.append(Node(
+        package='multi_uav_swarm',
+        executable='swarm_node',
+        name='swarm_node',
+        output='screen',
+        parameters=[{
+            'uav_count': uav_count,
+        }]
     ))
 
     return actions
