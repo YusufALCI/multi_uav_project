@@ -1,0 +1,36 @@
+# Mission type constants
+uint8 MISSION_WAYPOINT_LIST=0
+uint8 MISSION_GRID_SEARCH=1
+uint8 MISSION_PATROL=2
+
+# Goal
+string mission_id
+string uav_namespace
+uint8 mission_type
+geometry_msgs/Point[] waypoints
+geometry_msgs/Point area_origin
+float32 area_width
+float32 area_height
+float32 cruise_altitude
+float32 lane_spacing
+float32 acceptance_radius
+float32 waypoint_timeout_sec
+bool auto_takeoff
+bool land_on_complete
+---
+# Result
+bool success
+string final_state
+string message
+uint32 completed_waypoints
+uint32 total_waypoints
+---
+# Feedback
+string mission_id
+string uav_namespace
+string state
+uint32 current_waypoint_index
+uint32 total_waypoints
+float32 progress_percent
+float32 current_waypoint_distance
+string status_message

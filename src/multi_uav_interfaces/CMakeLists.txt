@@ -12,7 +12,9 @@ find_package(rosidl_default_generators REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/UAVState.msg"
+  "msg/MissionStatus.msg"
   "action/NavigateToWaypoint.action"
+  "action/ExecuteMission.action"
   DEPENDENCIES geometry_msgs
 )
 

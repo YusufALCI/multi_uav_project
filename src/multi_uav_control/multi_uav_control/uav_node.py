@@ -239,6 +239,7 @@ class UAVNode(Node):
         result = self.controller.request_arm(
             should_arm=request.data
         )
+        self.publish_state()
 
         response.success = result.success
         response.message = result.message
@@ -252,6 +253,7 @@ class UAVNode(Node):
     def takeoff_callback(self, request, response):
 
         result = self.controller.request_takeoff()
+        self.publish_state()
 
         response.success = result.success
         response.message = result.message
@@ -265,6 +267,7 @@ class UAVNode(Node):
     def land_callback(self, request, response):
 
         result = self.controller.request_land(emergency=False)
+        self.publish_state()
 
         response.success = result.success
         response.message = result.message
@@ -274,6 +277,7 @@ class UAVNode(Node):
     def emergency_land_callback(self, request, response):
 
         result = self.controller.request_land(emergency=True)
+        self.publish_state()
 
         response.success = result.success
         response.message = result.message
@@ -287,6 +291,7 @@ class UAVNode(Node):
     def rtl_callback(self, request, response):
 
         result = self.controller.request_rtl(emergency=True)
+        self.publish_state()
 
         response.success = result.success
         response.message = result.message
@@ -300,6 +305,7 @@ class UAVNode(Node):
     def reset_error_callback(self, request, response):
 
         result = self.controller.reset_error()
+        self.publish_state()
 
         response.success = result.success
         response.message = result.message

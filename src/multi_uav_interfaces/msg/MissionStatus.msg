@@ -1,0 +1,8 @@
+string mission_id
+string uav_namespace
+uint8 mission_type
+string state
+uint32 current_waypoint_index
+uint32 total_waypoints
+float32 progress_percent
+string message

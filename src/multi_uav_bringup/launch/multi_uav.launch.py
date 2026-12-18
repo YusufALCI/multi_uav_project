@@ -71,6 +71,14 @@ def launch_setup(context, *args, **kwargs):
             output='screen'
         ))
 
+    # 4. Merkezi Çoklu-İHA Görev Yöneticisi (MissionManager)
+    actions.append(Node(
+        package='multi_uav_mission',
+        executable='mission_manager',
+        name='mission_manager',
+        output='screen'
+    ))
+
     return actions
 
 
